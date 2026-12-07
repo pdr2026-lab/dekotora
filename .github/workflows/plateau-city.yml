@@ -1,0 +1,92 @@
+name: PLATEAU City Models
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/plateau-city.yml'
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch nearby official building tiles
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.parse, json, math, pathlib, hashlib
+          out = pathlib.Path('plateau'); out.mkdir(exist_ok=True)
+          # Corridor: Wangan sprint, 4.6-8.2 km of existing route.
+          bounds = (139.747, 35.580, 139.769, 35.622)
+          roots = [f'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/{ward}-bldg-lod2-texture-latest/tileset.json' for ward in (13109,13111)]
+          I = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
+          def mul(a,b):
+              return [sum(a[k*4+r]*b[c*4+k] for k in range(4)) for c in range(4) for r in range(4)]
+          def transform(m,p):
+              return [sum(m[k*4+r]*p[k] for k in range(3))+m[12+r] for r in range(3)]
+          def xyz(lon,lat):
+              a,b=map(math.radians,(lon,lat)); n=6378137/math.sqrt(1-0.00669438*math.sin(b)**2)
+              return [n*math.cos(b)*math.cos(a),n*math.cos(b)*math.sin(a),n*(1-0.00669438)*math.sin(b)]
+          centers=[xyz(139.758,35.588+i*.004) for i in range(8)]
+          def intersects(v,m):
+              if 'region' in v:
+                  w,s,e,n=map(math.degrees,v['region'][:4]); a,b,c,d=bounds
+                  return not (e<a or w>c or n<b or s>d)
+              if 'box' in v or 'sphere' in v:
+                  p=v.get('box',v.get('sphere')); c=transform(m,p[:3])
+                  scale=max(math.sqrt(sum(m[k*4+r]**2 for r in range(3))) for k in range(3))
+                  radius=(sum(math.sqrt(sum(x*x for x in p[i:i+3])) for i in (3,6,9)) if 'box' in v else p[3])*scale
+                  return min(math.dist(c,x) for x in centers)<radius+1700
+              return True
+          def fetch(url, limit):
+              req=urllib.request.Request(url,headers={'User-Agent':'Dekotora-PLATEAU-research/1.0 (https://github.com/pdr2026-lab/dekotora)'})
+              with urllib.request.urlopen(req,timeout=35) as r:
+                  data=r.read(limit+1); final=r.geturl()
+              if len(data)>limit: raise ValueError('file exceeds sample budget')
+              return data,final
+          manifest=[]; errors=[]; seen=set(); total=0; requests=0
+          def visit_json(url,m,depth=0):
+              global requests
+              key=(url,tuple(m))
+              if key in seen or depth>12 or requests>=120 or len(manifest)>=24: return
+              seen.add(key); requests+=1
+              try:
+                  raw,final=fetch(url,8_000_000); doc=json.loads(raw)
+                  name=hashlib.sha256(url.encode()).hexdigest()[:20]+'.json'
+                  (out/name).write_bytes(raw)
+                  walk(doc['root'],final,m,depth)
+              except Exception as e: errors.append([url,str(e)])
+          def walk(tile,base,parent,depth):
+              global total,requests
+              if len(manifest)>=24 or total>=45_000_000 or requests>=120: return
+              m=mul(parent,tile.get('transform',I))
+              if not intersects(tile.get('boundingVolume',{}),m): return
+              for child in tile.get('children',[]): walk(child,base,m,depth)
+              for c in tile.get('contents',[]) + ([tile['content']] if 'content' in tile else []):
+                  if len(manifest)>=24 or requests>=120 or total>=45_000_000: break
+                  if not intersects(c.get('boundingVolume',{}),m): continue
+                  uri=c.get('uri',c.get('url','')); url=urllib.parse.urljoin(base,uri)
+                  if not uri: continue
+                  ext=pathlib.PurePosixPath(urllib.parse.urlsplit(url).path).suffix.lower()
+                  if ext=='.json': visit_json(url,m,depth+1); continue
+                  if ext not in ('.b3dm','.glb','.cmpt','.i3dm'): continue
+                  try:
+                      requests+=1; raw,final=fetch(url,min(15_000_000,45_000_000-total))
+                      if raw[:4] not in (b'b3dm',b'glTF',b'cmpt',b'i3dm'): raise ValueError('not a recognized 3D tile')
+                      name=hashlib.sha256(url.encode()).hexdigest()[:20]+ext
+                      (out/name).write_bytes(raw); total+=len(raw)
+                      manifest.append({'file':name,'source':final,'transform':m,'boundingVolume':c.get('boundingVolume',tile.get('boundingVolume',{}))})
+                      print('Model',len(manifest),name,len(raw))
+                  except Exception as e: errors.append([url,str(e)])
+          for url in roots: visit_json(url,I)
+          (out/'manifest.json').write_text(json.dumps({'bounds':bounds,'models':manifest,'errors':errors,'source':'Project PLATEAU / MLIT; Tokyo local authorities','license_info':'https://www.mlit.go.jp/plateau/site-policy/','note':'Bounded sample only; original tile transforms retained. Not a standalone tileset.'},indent=2))
+          print('Models:',len(manifest),'bytes:',total,'errors:',len(errors))
+          if not manifest: raise SystemExit('No model tiles obtained; inspect manifest errors')
+          PY
+      - name: Save model sample and diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plateau-city-sample
+          path: plateau/
+          if-no-files-found: error
