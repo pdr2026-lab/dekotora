@@ -1,0 +1,57 @@
+name: Real PBR Textures
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/real-textures.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download PBR materials
+        run: |
+          mkdir -p textures
+          python3 - <<'PY'
+          import urllib.request
+          import json
+          import pathlib
+
+          assets = [
+              "asphalt_01",
+              "concrete_wall_009",
+              "corrugated_iron_02"
+          ]
+
+          def fetch(url):
+              req = urllib.request.Request(
+                  url, headers={
+                      "User-Agent": "Dekotora-AssetImporter/1.0"
+                  })
+              with urllib.request.urlopen(req, timeout=90) as r:
+                  return r.read()
+
+          for asset in assets:
+              data = json.loads(fetch(
+                  "https://api.polyhaven.com/files/" + asset))
+              for kind in ["diff", "nor_gl", "rough"]:
+                  item = data[kind]["1k"]["jpg"]
+                  raw = fetch(item["url"])
+                  assert raw[:2] == b"\xff\xd8"
+                  path = pathlib.Path("textures") / f"{asset}_{kind}.jpg"
+                  path.write_bytes(raw)
+                  print("Downloaded", path)
+
+          pathlib.Path("textures/SOURCE.txt").write_text(
+              "Poly Haven - CC0\nhttps://polyhaven.com")
+          PY
+      - name: Save textures
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-pbr-textures
+          path: textures/
