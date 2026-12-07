@@ -1,0 +1,27 @@
+name: Wangan Map Import
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/wangan-map.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Tokyo route
+        run: |
+          curl --fail --location --retry 2 --max-time 120 \
+            -A "Dekotora-map-import/1.0 (github.com/pdr2026-lab/dekotora)" \
+            "https://api.openstreetmap.org/api/0.6/relation/4256202/full" \
+            -o wangan.osm
+          python3 -c "import xml.etree.ElementTree as E; r=E.parse('wangan.osm').getroot(); assert len(r.findall('way')) > 0"
+      - name: Save map
+        uses: actions/upload-artifact@v4
+        with:
+          name: wangan-map
+          path: wangan.osm
