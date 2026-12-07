@@ -1,0 +1,126 @@
+name: Japan Five Regions Import
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/japan-world.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  import-region:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        region: [shizuoka, osaka, hokkaido, sendai, fukuoka]
+    env:
+      REGION: ${{ matrix.region }}
+    steps:
+      - name: Fetch actual roads and surroundings
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, json, pathlib, time, urllib.request, urllib.parse, xml.etree.ElementTree as ET
+          region = os.environ['REGION']
+          # Initial search envelopes, not a claim that every way is part of the race.
+          regions = {
+            'shizuoka': ((35.045,138.505,35.105,138.575), 'Tomei E1 / Yui-Satta', 'coastal mountain slopes, railway, Suruga Bay'),
+            'osaka': ((34.560,135.405,34.630,135.475), 'Hanshin 4 / Nanko-Sakai', 'port, elevated roads, industrial land'),
+            'hokkaido': ((42.835,141.485,42.915,141.600), 'Do-O E5 / Eniwa-Chitose', 'forest and fields, winter snow scenario'),
+            'sendai': ((38.155,140.900,38.235,140.985), 'Sendai-Tobu E6 / Natori-Wakabayashi', 'coastal plain, fields and rivers'),
+            'fukuoka': ((33.590,130.425,33.655,130.500), 'Urban expressway 4 / Kaizuka-Kasuya', 'urban and logistics districts, humid rain scenario')
+          }
+          bounds, target, setting = regions[region]
+          out = pathlib.Path('map-output')
+          out.mkdir(exist_ok=True)
+          ua = 'Dekotora-Japan-Map/1.0 (https://github.com/pdr2026-lab/dekotora)'
+          def request(url, data=None, timeout=150):
+              req = urllib.request.Request(url,data=data,headers={'User-Agent':ua,'Accept':'*/*'})
+              with urllib.request.urlopen(req,timeout=timeout) as response:
+                  raw = response.read(100_000_001)
+              if len(raw)>100_000_000: raise ValueError('Response exceeds size cap')
+              return raw
+          bbox = ','.join(map(str,bounds))
+          # Retain road node IDs, full geometry, tags, relation membership, and nearby land features.
+          q = f'''[out:json][timeout:120];(
+            way[highway]({bbox});
+            way[building]({bbox});
+            way[natural]({bbox});
+            way[landuse]({bbox});
+            way[waterway]({bbox});
+            way[railway]({bbox});
+            way[man_made]({bbox});
+            way[barrier]({bbox});
+            way[leisure=park]({bbox});
+            node[natural=tree]({bbox});
+            node[man_made]({bbox});
+            relation[route=road]({bbox});
+            relation[type=multipolygon][natural]({bbox});
+            relation[type=multipolygon][landuse]({bbox});
+          );out geom;'''
+          def validate(elements):
+              ways=[x for x in elements if x.get('type')=='way']
+              motorway=[x for x in ways if x.get('tags',{}).get('highway')=='motorway' and len(x.get('geometry',[]))>=2]
+              if len(motorway)<3: raise ValueError('Insufficient motorway geometry')
+              if not any(x.get('tags',{}).get('building') for x in ways): raise ValueError('Missing building data')
+              return {'elements':len(elements),'ways':len(ways),'motorway_ways':len(motorway),'buildings':sum('building' in x.get('tags',{}) for x in ways)}
+          sources=[]
+          elements=None
+          for server in ['https://overpass.private.coffee/api/interpreter','https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']:
+              try:
+                  raw=request(server,urllib.parse.urlencode({'data':q}).encode())
+                  doc=json.loads(raw)
+                  if doc.get('remark'): raise ValueError(doc['remark'])
+                  counts=validate(doc['elements'])
+                  elements=doc['elements']; sources=[server]
+                  break
+              except Exception as exc:
+                  print('Overpass failed:',server,repr(exc),flush=True)
+                  time.sleep(3)
+          # Fallback to small OSM map tiles, with no silent gaps. Split dense tiles once.
+          if elements is None:
+              nodes={}; ways={}; relations={}
+              def tile(s,w,n,e,depth=0):
+                  url=f'https://api.openstreetmap.org/api/0.6/map?bbox={w:.7f},{s:.7f},{e:.7f},{n:.7f}'
+                  for attempt in range(2):
+                      try:
+                          raw=request(url,timeout=90); root=ET.fromstring(raw)
+                          if root.tag!='osm': raise ValueError('Invalid OSM XML')
+                          for x in root:
+                              if x.tag in ('node','way','relation'):
+                                  {'node':nodes,'way':ways,'relation':relations}[x.tag][int(x.get('id'))]=x
+                          sources.append(url); print('Tile OK:',url,flush=True); time.sleep(1.5); return
+                      except Exception as exc:
+                          print('Tile failed:',repr(exc),flush=True); time.sleep(3)
+                  if depth>=1: raise RuntimeError('Tile missing: '+url)
+                  m=(s+n)/2; k=(w+e)/2
+                  for a,b,c,d in [(s,w,m,k),(s,k,m,e),(m,w,n,k),(m,k,n,e)]: tile(a,b,c,d,depth+1)
+              s,w,n,e=bounds
+              for i in range(4):
+                  for j in range(4):
+                      tile(s+(n-s)*i/4,w+(e-w)*j/4,s+(n-s)*(i+1)/4,w+(e-w)*(j+1)/4)
+              def tags(x): return {t.get('k'):t.get('v') for t in x.findall('tag')}
+              coords={i:{'lat':float(x.get('lat')),'lon':float(x.get('lon'))} for i,x in nodes.items()}
+              elements=[{'type':'node','id':i,**coords[i],'tags':tags(x)} for i,x in nodes.items() if tags(x)]
+              for i,x in ways.items():
+                  refs=[int(t.get('ref')) for t in x.findall('nd')]
+                  if all(r in coords for r in refs): elements.append({'type':'way','id':i,'nodes':refs,'geometry':[coords[r] for r in refs],'tags':tags(x)})
+              for i,x in relations.items():
+                  elements.append({'type':'relation','id':i,'tags':tags(x),'members':[{'type':m.get('type'),'ref':int(m.get('ref')),'role':m.get('role')} for m in x.findall('member')]})
+              counts=validate(elements)
+          (out/'map.json').write_text(json.dumps({'elements':elements},ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+          (out/'manifest.json').write_text(json.dumps({'region':region,'target':target,'setting_reference':setting,'search_bounds_s_w_n_e':bounds,'counts':counts,'sources':sources,'attribution':'© OpenStreetMap contributors, ODbL 1.0','license_url':'https://www.openstreetmap.org/copyright','limitations':'Candidate roads and scenery only. Race centerline selection, road deck heights, terrain elevation, climate calibration and 3D rendering require separate processing. Relations may be incomplete in XML fallback.'},ensure_ascii=False,indent=2),encoding='utf-8')
+          print(json.dumps(counts),flush=True)
+          PY
+      - name: Upload region map
+        uses: actions/upload-artifact@v4
+        with:
+          name: japan-map-${{ matrix.region }}
+          path: map-output/
+          if-no-files-found: error
+          retention-days: 30
