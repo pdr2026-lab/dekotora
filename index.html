@@ -314,4 +314,196 @@ const settingsBefore24=settings;settings=function(){settingsBefore24();let b=doc
 function recordingMenu24(back){mode='garage';show(`<div class="tag">صوت المحرك — تجربة تسجيل واقعي</div><h2>استيراد صوت ديزل</h2><p>اختر ملف MP3 أو WAV لمحرك شاحنة على الخمول (يفضل 3 إلى 12 ثانية). سنكرر التسجيل ونغير سرعته حسب دوران المحرك. يبقى التسجيل في هذه الجلسة ولا يُرفع إلى الإنترنت.</p><p id="recordStatus24"></p><input id="recordFile24" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg" style="width:100%;margin:10px 0"><div class="options"><button id="idle24">تجربة الخمول</button><button id="rev24">رفع الدورات</button><button id="clear24">العودة للصوت الاصطناعي</button><button id="stop24">إيقاف</button></div><button id="back">رجوع</button>`);$('recordStatus24').textContent=recordingStatus24;$('recordFile24').onchange=e=>chooseRecording24(e.target.files[0]);$('idle24').onclick=()=>{initAudio();labSpeed=0;labUntil=performance.now()+5000};$('rev24').onclick=()=>{initAudio();labSpeed=24;labUntil=performance.now()+5000};$('clear24').onclick=()=>{stopRecording24();recording24=null;recordingStatus24='تم استرجاع الصوت الاصطناعي';$('recordStatus24').textContent=recordingStatus24};$('stop24').onclick=()=>{labUntil=0};$('back').onclick=()=>{labUntil=0;back()};}
 const soundBefore24=updateSound;updateSound=function(){soundBefore24();if(!recording24||!ac||!master)return;activateRecording24();if(!recordedGain24)return;let t=ac.currentTime,race=mode==='race',lab=mode==='garage'&&performance.now()<labUntil,active=!muted&&(race||lab),throttle=race?!!keys.gas:lab&&labSpeed>0;recordedSource24.playbackRate.setTargetAtTime(clamp(rpm22/700,.78,2.9),t,.065);recordedGain24.gain.setTargetAtTime(active?(throttle?.49:.33):0,t,.07);if(diesel22)diesel22.g.gain.setTargetAtTime(0,t,.05);gain.gain.setTargetAtTime(0,t,.05);if(load22)load22.lg.gain.setTargetAtTime(active&&throttle?.022:0,t,.05);};
 home();
-</script></body></html>
+</script>
+<script>
+/* Alpha 0.27 patch: rebalance physics, lighter steering, stronger diesel + realistic horn, clearer version tag, richer traffic cars */
+(function(){
+  function badge27(){
+    try{
+      let panel=document.getElementById('panel');
+      if(!panel) return;
+      if(!document.getElementById('alpha27badge')){
+        let d=document.createElement('div');
+        d.id='alpha27badge';
+        d.style.cssText='margin-top:10px;padding:8px 12px;border:1px solid #6f88a0;border-radius:10px;background:#0d1522;color:#ffd47a;font-weight:700;text-align:center;box-shadow:0 0 14px #0006 inset';
+        d.textContent='ALPHA 0.27 — فيزياء وصوت وشاحنات مطوّرة';
+        panel.appendChild(d);
+      }
+    }catch(e){}
+  }
+  const showBase27 = show;
+  show = function(html){ showBase27(html); setTimeout(badge27,0); };
+  setTimeout(badge27,400);
+  document.title = 'ديكوتورا | أسطورة الطريق — Alpha 0.27';
+
+  // lighter lane changing with still-heavy truck mass
+  lanePhysics18 = function(v,dt,weight,rain,tires,heavy){
+    if(!(dt>0)) return;
+    const clamp=(n,a,b)=>Math.max(a,Math.min(b,n)), approach=(a,b,max)=>a+clamp(b-a,-max,max), scale=5.4;
+    const speed=Math.max(0,v.speed||0), mass=weight*(heavy?1.08:1), grip=(rain?.75:1)*(1+Math.min(4,tires||0)*.04), high=clamp((speed-16)/24,0,1);
+    const target=clamp(v.laneTarget||0,-.68,.68)*scale, oldX=v.x*scale, rate=Math.min(1,Math.max(.32,speed/5.6));
+    let plan=v.lanePlan;
+    if(!plan||plan.target!==target){
+      const distance=target-oldX, baseT=Math.max(1.18,2.18*Math.cbrt(Math.max(.12,Math.abs(distance)/3.672))*Math.sqrt(mass/grip)*(1+.10*high));
+      function candidate(T){
+        const b=rate>.25?(v.latV||0)/rate*T:0, c=rate>.25?clamp((v.latA||0)/(rate*rate),-3,3)*T*T/2:0;
+        return {target,elapsed:0,T,a:oldX,b,c,d:10*distance-6*b-3*c,e:-15*distance+8*b+3*c,f:6*distance-3*b-c};
+      }
+      function inside(q){ for(let i=0;i<=96;i++){ let u=i/96,x=q.a+u*(q.b+u*(q.c+u*(q.d+u*(q.e+u*q.f)))); if(Math.abs(x)>.68*scale+.00001) return false; } return true; }
+      let next=null;
+      for(let k of [1,.94,.88,.82,.76,.70,.64,.58,.52]){ let q=candidate(baseT*k); if(inside(q)){ next=q; break; } }
+      if(next) plan=v.lanePlan=next; else if(!plan||plan.elapsed>=plan.T) plan=v.lanePlan=candidate(baseT);
+    }
+    const oldV=v.latV||0; plan.elapsed=Math.min(plan.T,plan.elapsed+dt*rate); const u=plan.elapsed/plan.T;
+    const pos=plan.a+u*(plan.b+u*(plan.c+u*(plan.d+u*(plan.e+u*plan.f))));
+    v.x=clamp(u>=1?plan.target:pos,-.68*scale,.68*scale)/scale;
+    v.latV=(v.x*scale-oldX)/dt; v.latA=(v.latV-oldV)/dt;
+    if(u>=1&&Math.abs(v.latV)<.005){v.latV=0;v.latA=0;}
+    const yaw=Math.atan2(v.latV,Math.max(speed,2)); v.heading=approach(v.heading||0,yaw,.88*dt);
+    const targetRoll=clamp(v.latA*(.024*mass),-.095,.095), roll=v.bodyRoll||0;
+    v.rollV=(v.rollV||0)+(targetRoll-roll)*24*dt-(v.rollV||0)*7*dt;
+    v.bodyRoll=clamp(roll+v.rollV*dt,-.105,.105);
+    v.steer=clamp(v.heading/.13+(v.latA/Math.max(speed,3))*.30,-1,1);
+    v.cameraX=(v.cameraX??v.x)+(v.x-(v.cameraX??v.x))*(1-Math.exp(-dt*9.2));
+  };
+
+  // slower acceleration, same-ish top speed by load
+  update = function(dt){
+    if(mode==='race'){
+      s.time+=dt;
+      if(runKind==='tactics'){
+        keys.gas=true;keys.brake=false;
+        let ahead=s.traffic.find(t=>t.z>s.pos&&t.z-s.pos<75&&Math.abs(t.lane-s.x)<.35);
+        if(ahead){s.laneTarget=ahead.lane>.2?0:ahead.lane<-.2?0:.68;}
+        if(aiStyle===0&&s.boost>=90) activateBoost();
+        if(aiStyle===2&&s.speed>33) keys.gas=false;
+      }
+      let boost=s.boostTime>0; s.boostTime=Math.max(0,s.boostTime-dt); s.boost=clamp(s.boost+(boost?-20:6)*dt,0,100);
+      const wet=track.rain?.82:1, spec=fleetSpecs[profile.activeTruck]||fleetSpecs[0], health=s.economy?.55+.45*s.condition/100:1;
+      const max=(42+profile.engine*3+spec.speed)/loads[cargoChoice].weight*health+(boost?10:0);
+      const accel=(4.35+profile.engine*.24+spec.accel*.72)/loads[cargoChoice].weight*health+(boost?2.8:0);
+      const coast = s.speed>2 ? 1.95 : 1.2;
+      s.speed=clamp(s.speed+(keys.gas?accel:-coast)*dt-(keys.brake?(13+profile.tires)*wet*dt:0),0,max);
+      if(runKind!=='tactics'){
+        const change=(keys.right?1:0)-(keys.left?1:0);
+        if(change&&!s.laneHeld) requestLane18(change);
+        s.laneHeld=!!change;
+      }
+      lanePhysics18(s,dt,loads[cargoChoice].weight,track.rain,profile.tires,!!profile.truckType);
+      if(Math.abs(s.x)>.93){ s.speed=Math.max(0,s.speed-8*dt); s.cargo=Math.max(0,s.cargo-dt*3); }
+      const prev=s.pos; s.pos+=s.speed*dt;
+      const trait=rivalTraits[trackId]; const desired=track.pace+trait.pace+Math.sin(s.time*.12)*2;
+      s.rivalSpeed=clamp(s.rivalSpeed+dt*(desired>s.rivalSpeed?2.8:-2),0,desired+1);
+      let lane=s.rivalX; const lanes=[-.68,0,.68]; let current=lanes.reduce((a,b)=>Math.abs(a-lane)<Math.abs(b-lane)?a:b);
+      if(s.rivalTarget==null) s.rivalTarget=current;
+      let threat=s.traffic.some(t=>t.z>s.rival&&t.z-s.rival<trait.look&&Math.abs(t.lane-s.rivalTarget)<.3&&t.speed<s.rivalSpeed);
+      s.rivalDecision=Math.max(0,(s.rivalDecision||0)-dt);
+      if(threat&&s.rivalDecision===0){
+        let score=l=>s.traffic.reduce((acc,t)=>{ if(Math.abs(t.lane-l)>.3) return acc; let d=t.z-s.rival; if(d>-16&&d<trait.look+25) return acc+(d<12?180:trait.look+25-d); return acc; },Math.abs(l-current)*18);
+        let best=lanes.reduce((a,b)=>score(a)<=score(b)?a:b); s.rivalTarget=best; s.rivalDecision=.6;
+      }
+      if(s.traffic.some(t=>t.z>s.rival&&t.z-s.rival<23&&Math.abs(t.lane-s.rivalX)<.29)) s.rivalSpeed=Math.max(5,s.rivalSpeed-12*dt);
+      s.rivalX+=(s.rivalTarget-s.rivalX)*Math.min(1,dt*trait.agility);
+      if(!s.training&&s.rival<DIST) s.rival+=s.rivalSpeed*dt;
+      s.hit=Math.max(0,s.hit-dt);
+      function collision(damage,mult,text){ s.speed*=mult; s.cargo=Math.max(0,s.cargo-damage*(1-profile.armor*.15)); s.hit=1.3; s.lapHits++; if(s.economy) s.condition=Math.max(0,s.condition-damage*.65); msg(text); }
+      for(const t of s.traffic){ const old=t.z; t.z+=t.speed*dt; if(t.z<s.pos-100){ t.z=s.pos+500+(t.speed%5)*30; t.lane=[-.68,0,.68][Math.floor(s.pos/70+t.speed)%3]; } if(s.hit===0&&((Math.abs(t.z-s.pos)<9)||(old>=prev&&t.z<=s.pos))&&Math.abs(t.lane-s.x)<.29&&s.speed>t.speed+2){ collision(12,.58,'انتبه! تضررت الحمولة'); } }
+      if(!s.training&&s.rival<DIST&&s.hit===0&&Math.abs(s.rival-s.pos)<8&&Math.abs(s.rivalX-s.x)<.3&&s.speed>8) collision(7,.75,'اصطدام بالمنافس');
+      if(notice>0){ notice-=dt; if(notice<=0) $('notice').style.display='none'; }
+      consumeEconomy(dt,prev,boost); hud(false);
+      if(s.pos>=DIST||s.cargo<=0||(s.economy&&(s.fuel<=0||s.condition<=0))||(runKind==='contract'&&s.time>=activeJob.time)||(runKind==='story'&&s.time>=chapters[storyIndex].time)) finish();
+    }
+    updateSound();
+  };
+
+  // richer audio mix with lower growl and more road/air detail
+  const baseUpdateSound27 = updateSound;
+  updateSound = function(){
+    try{ baseUpdateSound27(); }catch(e){}
+    if(!diesel22||!load22||!air22||!ac) return;
+    const t=ac.currentTime;
+    let race=mode==='race',lab=mode==='garage'&&performance.now()<labUntil,active=!muted&&(race||lab),v=race?(s.speed||0):lab?labSpeed:0,throttle=race?!!keys.gas:lab&&v>0;
+    let load = throttle ? .95 : .24;
+    diesel22.f.frequency.setTargetAtTime(255+rpm22*.24+load*460,t,.07);
+    diesel22.g.gain.setTargetAtTime(active?(.16+load*.14):0,t,.06);
+    load22.lf.frequency.setTargetAtTime(125+rpm22*.10,t,.09);
+    load22.lg.gain.setTargetAtTime(active?(.025+load*.085):0,t,.08);
+    air22.af.frequency.setTargetAtTime(720+v*28,t,.08);
+    air22.ag.gain.setTargetAtTime(active?Math.min(.16,.012+v*(track.rain?.0046:.0026)):0,t,.10);
+    if(typeof roadGain!=='undefined'&&roadGain) roadGain.gain.setTargetAtTime(active?Math.min(.09,v*(track.rain?.0021:.0012)):0,t,.11);
+    if(typeof roadFilter!=='undefined'&&roadFilter) roadFilter.frequency.setTargetAtTime((track.rain?760:340)+v*24,t,.1);
+    if(typeof turboGain!=='undefined'&&turboGain) turboGain.gain.setTargetAtTime(active&&throttle&&v>9?.013:0,t,.1);
+  };
+
+  // more realistic horn: dual-tone with resonance + brief rasp
+  horn = function(){
+    initAudio(); if(!master||muted||!ac) return;
+    try{
+      const t=ac.currentTime, preset=[[392,311],[440,349],[466,370]][profile.horn]||[392,311];
+      const n=ac.createBufferSource(), nf=ac.createBiquadFilter(), ng=ac.createGain();
+      if(noiseBuffer){ n.buffer=noiseBuffer; n.loop=true; nf.type='bandpass'; nf.frequency.value=620; nf.Q.value=.8; ng.gain.setValueAtTime(.001,t); ng.gain.linearRampToValueAtTime(.010,t+.03); ng.gain.exponentialRampToValueAtTime(.001,t+.75); n.connect(nf); nf.connect(ng); ng.connect(master); n.start(); n.stop(t+.8); }
+      preset.forEach((freq,i)=>{
+        let o=ac.createOscillator(), g1=ac.createGain(), f=ac.createBiquadFilter();
+        o.type='sawtooth'; o.frequency.setValueAtTime(freq,t); o.frequency.linearRampToValueAtTime(freq*(i?1.005:.995),t+.7);
+        f.type='lowpass'; f.frequency.value=780;
+        g1.gain.setValueAtTime(.001,t); g1.gain.linearRampToValueAtTime(i?0.070:0.095,t+.035); g1.gain.exponentialRampToValueAtTime(.001,t+.78);
+        o.connect(f); f.connect(g1); g1.connect(master); o.start(); o.stop(t+.8);
+      });
+    }catch(e){}
+  };
+
+  // more visible traffic cars / police in WebGL draw path
+  car24 = function(x,z,paint,quality,d,police=false,shape=0){
+    if(police) paint='#202328';
+    const close=d<95, body=rgb(paint), length=shape===0?2.42:2.28, roofH=shape===0?.88:.83;
+    const rings=[[-length,.72,.38,.56],[-length+.24,.92,.33,.79],[-1.00,.95,.29,roofH],[.86,.95,.29,roofH],[length-.22,.90,.33,.77],[length,.79,.39,.63]];
+    const ring=([zz,w,lo,hi])=>[[-w*.82,lo],[w*.82,lo],[w,lo+.15],[w,hi-.13],[w*.84,hi],[-w*.84,hi],[-w,hi-.13],[-w,lo+.15]].map(([a,b])=>[x+a,b,z+zz]);
+    const rr=rings.map(ring);
+    for(let i=0;i<rr.length-1;i++) for(let j=0;j<8;j++){ let k=(j+1)%8; face([rr[i][j],rr[i][k],rr[i+1][k],rr[i+1][j]],body,5); }
+    face(rr[0].slice().reverse(),body,5); face(rr[rr.length-1],body,5);
+    // greenhouse
+    face([[x-.76,1.00,z-1.05],[x+.76,1.00,z-1.05],[x+.62,1.47,z-.37],[x-.62,1.47,z-.37]],rgb('#31414f'),4);
+    face([[x-.62,1.47,z-.37],[x+.62,1.47,z-.37],[x+.56,1.45,z+.62],[x-.56,1.45,z+.62]],rgb('#364755'),4);
+    face([[x-.56,1.45,z+.62],[x+.56,1.45,z+.62],[x+.74,1.02,z+1.24],[x-.74,1.02,z+1.24]],rgb('#31414f'),4);
+    for(let side of [-1,1]){ box(x+side*.98,.83,z-.68,.12,.16,.25,'#c1c6c8',2); box(x+side*.86,.95,z-.12,.03,.42,1.48,paint,5); }
+    // bumpers / lights
+    box(x,.62,z-length-.03,1.42,.18,.10,'#202529',2); box(x,.63,z+length+.02,1.48,.18,.10,'#25292e',2);
+    for(let side of [-1,1]){ box(x+side*.55,.78,z-length-.06,.34,.13,.04,'#eef2f1',3); box(x+side*.67,.67,z-length-.03,.10,.09,.02,'#e1a24a',3); box(x+side*.54,.78,z+length+.05,.34,.11,.03,'#a3191e',3); }
+    // wheels
+    for(let dz of [-1.35,1.36]) for(let side of [-1,1]){ let xx=x+side*.84, cy=.34, r=.33, steps=close&&quality>0?18:12; for(let j=0;j<steps;j++){ let a=j*2*Math.PI/steps,b=(j+1)*2*Math.PI/steps; let v=(q,ang,rad)=>[xx+q,cy+rad*Math.cos(ang),z+dz+rad*Math.sin(ang)]; face([v(-.14,a,r),v(.14,a,r),v(.14,b,r),v(-.14,b,r)],rgb(j%2?'#25272a':'#16181a'),6,[0,Math.cos((a+b)/2),Math.sin((a+b)/2)]); let o=side*.145; face([[xx+o,cy,z+dz],v(o,a,r),v(o,b,r)],rgb('#2a2e31'),6,[side,0,0]); if(close){ face([[xx+o+side*.004,cy,z+dz],v(o+side*.004,a,r*.58),v(o+side*.004,b,r*.58)],rgb(j%3?'#98a3ab':'#3f454b'),2,[side,0,0]); } } }
+    // grille / trim
+    for(let i=0;i<5;i++) box(x,.77,z-length-.055,1.00,.018,.015,'#707a82',2), box(x,.88,z-length-.058,.98,.018,.015,'#434c54',2);
+    if(police){
+      // police livery and bar
+      for(let side of [-1,1]){ box(x+side*.91,.66,z,.020,.40,1.88,'#f1f2f2',5); }
+      box(x,1.51,z-.06,.98,.08,.24,'#272b31',2); box(x-.26,1.58,z-.06,.42,.10,.20,'#aa1d22',0); box(x+.26,1.58,z-.06,.42,.10,.20,'#1f4fa1',0);
+      box(x,0.72,z+length+.045,.58,.10,.022,'#d9dbdd',2); box(x,0.63,z-length-.20,.92,.44,.06,'#181c20',2);
+    }
+  };
+
+  // fallback 2D scenery visibly richer when WebGL is off
+  landscape23 = function(horizon){
+    let kind=night?'night':track.rain?'rain':'day';
+    let key='land27-'+trackId+'-'+kind; let cv=visualCache.get(key);
+    if(!cv){
+      cv=document.createElement('canvas'); cv.width=960; cv.height=260; let g=cv.getContext('2d');
+      let sky=g.createLinearGradient(0,0,0,260); if(night){sky.addColorStop(0,'#0b1530');sky.addColorStop(1,'#28425a');} else if(track.rain){sky.addColorStop(0,'#9eb0b7');sky.addColorStop(1,'#d6dee2');} else {sky.addColorStop(0,'#8cc7f2');sky.addColorStop(1,'#e7f3fb');}
+      g.fillStyle=sky; g.fillRect(0,0,960,260);
+      function polyfill(pts,c){g.beginPath(); g.moveTo(pts[0][0],pts[0][1]); for(let i=1;i<pts.length;i++) g.lineTo(pts[i][0],pts[i][1]); g.closePath(); g.fillStyle=c; g.fill(); }
+      if(trackId===0||trackId===2||trackId===5){
+        for(let i=0;i<16;i++){ let x=15+i*58, w=34+(i%4)*10, h=78+(i*31%110); g.fillStyle=night?'#1d2a39':'#8ea5b5'; g.fillRect(x,190-h,w,h); for(let yy=190-h+10;yy<190-8;yy+=8) for(let xx=x+4;xx<x+w-4;xx+=7){ g.fillStyle=night?((xx+yy)%3?'#ffd68d':'#9fe3ff'):'#dce8ee'; g.fillRect(xx,yy,3,3);} }
+        g.fillStyle='#4dbaef'; g.fillRect(105,108,70,34); g.fillStyle='#fff9c7'; g.font='bold 18px sans-serif'; g.fillText('ホテル',117,130);
+        g.fillStyle='#d84d39'; g.fillRect(38,128,62,34); g.fillStyle='#ffe09e'; g.fillText('ラーメン',46,150);
+      }
+      if(trackId===1){ polyfill([[0,232],[140,148],[282,232]],'#6d8a70'); polyfill([[170,232],[330,118],[508,232]],'#6e916f'); polyfill([[405,232],[580,72],[748,232]],'#648764'); polyfill([[700,232],[846,132],[960,232]],'#5b7a61'); polyfill([[430,185],[580,68],[730,185]],'#86a9b8'); polyfill([[518,110],[580,68],[642,110],[622,110],[580,88],[538,110]],'#fcfcf7'); for(let i=0;i<6;i++){ g.fillStyle='#7cc65a'; g.fillRect(i*160,232,154,28); g.strokeStyle='#a8df8a'; for(let j=1;j<4;j++){g.beginPath();g.moveTo(i*160+j*38,232);g.lineTo(i*160+j*38,260);g.stroke();} }
+      }
+      if(trackId===3||trackId===4){ for(let i=0;i<44;i++){ let x=i*23+(i%5)*3,h=55+(i*17%68); g.fillStyle=trackId===4?(i%3===0?'#965126':i%3===1?'#c6752f':'#e09a3e'):(i%3===0?'#274d30':i%3===1?'#3d7342':'#5a9156'); g.beginPath(); g.moveTo(x,246); g.lineTo(x+16,246-h); g.lineTo(x+32,246); g.fill(); g.fillStyle='#504338'; g.fillRect(x+15,246,4,18);} }
+      // near hills
+      for(let layer=0;layer<2;layer++){ let pts=[]; for(let x=0;x<=960;x+=8){ let t=x/960,shape=Math.sin(t*8+layer*1.2)+.34*Math.sin(t*17+layer*2.1); let y=224+layer*14-shape*(trackId===1?20:10); pts.push([x,y]); } g.beginPath(); g.moveTo(0,260); pts.forEach(([x,y])=>g.lineTo(x,y)); g.lineTo(960,260); g.closePath(); g.fillStyle=night?(layer?'#253e45':'#314d55'):(trackId===4?(layer?'#917152':'#b18e67'):(layer?'#64885f':'#87a77a')); g.fill(); }
+      visualCache.set(key,cv);
+    }
+    ctx.drawImage(cv,0,0,W,horizon);
+  };
+})();
+</script>
+</body></html>
