@@ -1,0 +1,63 @@
+name: Japan Real Elevation
+'on':
+  workflow_dispatch: {}
+  push:
+    paths:
+    - .github/workflows/japan-elevation.yml
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - name: Install image validator
+      run: python3 -m venv /tmp/dekotora-dem && /tmp/dekotora-dem/bin/pip install --quiet pillow
+    - name: Download GSI elevation tiles
+      run: |
+        /tmp/dekotora-dem/bin/python - <<'PY'
+        import json, math, pathlib, urllib.request, urllib.error, time, io
+        from PIL import Image
+        root=pathlib.Path('elevation'); root.mkdir(exist_ok=True)
+        regions={'tokyo': {'bounds': [35.544335, 139.737643, 35.654688, 139.81905], 'origin': [35.6402988, 139.8013447]}, 'shizuoka': {'bounds': [35.036824, 138.485296, 35.119829, 138.583644], 'origin': [35.075, 138.54]}, 'osaka': {'bounds': [34.536295, 135.414662, 34.668922, 135.481161], 'origin': [34.595, 135.44]}, 'hokkaido': {'bounds': [42.805212, 141.52821, 42.930017, 141.637407], 'origin': [42.875, 141.54250000000002]}, 'sendai': {'bounds': [38.141542, 140.8796, 38.259149, 140.972212], 'origin': [38.195, 140.9425]}, 'fukuoka': {'bounds': [33.611187, 130.405634, 33.649372, 130.500402], 'origin': [33.6225, 130.4625]}}
+        z=14; n=2**z
+
+        def tile(lat,lon):
+            return (int((lon+180)/360*n),int((1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n))
+
+        for name, region in regions.items():
+            south,west,north,east=region['bounds']
+            x0,y0=tile(north,west); x1,y1=tile(south,east)
+            folder=root/name; folder.mkdir(exist_ok=True)
+            found=[]; missing=[]
+            for x in range(x0,x1+1):
+                for y in range(y0,y1+1):
+                    url=f'https://cyberjapandata.gsi.go.jp/xyz/dem_png/{z}/{x}/{y}.png'
+                    for attempt in range(3):
+                        try:
+                            req=urllib.request.Request(url,headers={'User-Agent':'Dekotora terrain research (github.com/pdr2026-lab/dekotora)'})
+                            with urllib.request.urlopen(req,timeout=30) as res: data=res.read(2_000_000)
+                            im=Image.open(io.BytesIO(data)); im.load()
+                            if im.format!='PNG' or im.size!=(256,256): raise ValueError('Invalid elevation tile')
+                            (folder/f'{z}-{x}-{y}.png').write_bytes(data)
+                            found.append([z,x,y]); break
+                        except urllib.error.HTTPError as exc:
+                            if exc.code==404:
+                                missing.append([z,x,y]); break
+                            if attempt==2: raise
+                            time.sleep(2**attempt)
+                        except (OSError,ValueError):
+                            if attempt==2: raise
+                            time.sleep(2**attempt)
+                    time.sleep(.25)
+            if not found: raise RuntimeError('No elevation data for '+name)
+            (folder/'manifest.json').write_text(json.dumps({**region,'source':'GSI DEM10B','source_url':'https://maps.gsi.go.jp/development/demtile.html','zoom':z,'tiles':found,'missing':missing,'encoding':'signed 24-bit RGB centimetres; 8388608 = no data','note':'Ground heights only; bridge decks and tunnel roadway heights are not measured by this DEM.'},indent=2))
+            print(name,len(found),'tiles,',len(missing),'missing')
+        PY
+    - name: Save elevation data
+      uses: actions/upload-artifact@v4
+      with:
+        name: japan-elevation
+        path: elevation/
+        if-no-files-found: error
+        retention-days: 14
